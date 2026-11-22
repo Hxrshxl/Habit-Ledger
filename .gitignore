@@ -3,3 +3,9 @@ node_modules/
 data/
 *.log
 .env*
+
+# Build output and personal data imports
+*.tsbuildinfo
+scripts/import-*-private*.mjs
+.env*
+!.env.example
