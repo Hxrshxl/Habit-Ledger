@@ -448,7 +448,7 @@ export default function SettingsPage() {
             <span style={{ width: 120, color: "var(--muted)" }}>AI coach</span>
             {s.coach_enabled
               ? <span className="ok-text">enabled</span>
-              : <span className="muted">off · requires <code className="mono">ANTHROPIC_API_KEY</code> (paid, optional)</span>}
+              : <span className="muted">off · requires <code className="mono">ANTHROPIC_API_KEY</code> (optional)</span>}
           </div>
         </div>
       </div>

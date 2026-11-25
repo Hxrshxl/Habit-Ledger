@@ -1,35 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod/v4";
+import { AiError, aiEnabled, generateObject, userInput } from "@/lib/ai";
 
 export const dynamic = "force-dynamic";
 
-interface GeneratedHabit {
-  title: string;
-  frequency: string;
-  times_per_week: number;
-  target: number;
-  unit: string;
-  why: string;
-}
-
-interface GeneratedMilestone {
-  title: string;
-  explanation: string;
-  estimated_duration: string;
-  order_index: number;
-  dependencies: number[];
-  success_criteria: string;
-  target_date: string | null;
-  habits: GeneratedHabit[];
-}
-
-interface GeminiPlan {
-  milestones: GeneratedMilestone[];
-}
+const PlanSchema = z.object({
+  milestones: z.array(
+    z.object({
+      title: z.string().describe("Concise, action-oriented"),
+      explanation: z.string().describe("Why this milestone matters and what achieving it unlocks"),
+      estimated_duration: z.string().describe("e.g. '3 weeks' or '2 months'"),
+      order_index: z.number().int(),
+      dependencies: z.array(z.number().int()).describe("order_index values this milestone depends on"),
+      success_criteria: z.string().describe("Specific, measurable definition of done"),
+      target_date: z.string().nullable().describe("YYYY-MM-DD, or null when the goal has no target date"),
+      habits: z.array(
+        z.object({
+          title: z.string().describe("Starts with a verb, specific"),
+          frequency: z.enum(["daily", "weekdays", "weekly"]),
+          times_per_week: z.number().int(),
+          target: z.number(),
+          unit: z.string(),
+          why: z.string().describe("One sentence: how this habit drives the milestone"),
+        }),
+      ),
+    }),
+  ),
+});
+type GeneratedMilestone = z.infer<typeof PlanSchema>["milestones"][number];
 
 export async function POST(req: NextRequest) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ error: "GEMINI_API_KEY not configured." }, { status: 503 });
+  if (!aiEnabled()) {
+    return NextResponse.json({ error: "AI planning is off. Set ANTHROPIC_API_KEY to enable it." }, { status: 503 });
   }
 
   const b = await req.json().catch(() => null);
@@ -38,81 +40,29 @@ export async function POST(req: NextRequest) {
   const { title, description = "", category = "General", timeframe_label = "custom",
     start_date, target_date, ai_context = "" } = b;
 
-  const prompt = `You are an expert goal execution planner. Your job is to break down a user's goal into a realistic, actionable plan with milestones and daily habits.
+  const prompt = `Break this goal into a realistic, actionable plan of milestones, each with daily habits.
 
-User Goal: "${title}"
-Category: ${category}
-Description: "${description}"
-Timeline: ${timeframe_label} (${start_date} to ${target_date ?? "open-ended"})
-User context / constraints: "${ai_context || "none provided"}"
-Today's date: ${start_date}
-
-Generate a practical plan. Return ONLY a valid JSON object with this exact structure:
-
-{
-  "milestones": [
-    {
-      "title": "Milestone title (concise, action-oriented)",
-      "explanation": "Why this milestone matters and what achieving it unlocks",
-      "estimated_duration": "e.g. '3 weeks' or '2 months'",
-      "order_index": 1,
-      "dependencies": [],
-      "success_criteria": "Specific, measurable definition of 'done' for this milestone",
-      "target_date": "YYYY-MM-DD or null",
-      "habits": [
-        {
-          "title": "Habit name (start with a verb, be specific)",
-          "frequency": "daily",
-          "times_per_week": 5,
-          "target": 1,
-          "unit": "session",
-          "why": "One sentence: how this habit drives the milestone"
-        }
-      ]
-    }
-  ]
-}
+Goal: ${userInput(title, 300)}
+Category: ${userInput(category, 60)}
+Description: ${userInput(description, 2000)}
+Timeline: ${String(timeframe_label).slice(0, 40)} (${String(start_date)} to ${target_date ? String(target_date) : "open-ended"})
+Constraints from the user: ${userInput(ai_context || "none provided", 2000)}
+Today's date: ${String(start_date)}
 
 Guidelines:
-- Timeline milestone count: 3 months → 2-3, 6 months → 3-4, 1 year → 4-6, 3+ years → 5-8
-- Each milestone must have 2-4 habits (no more, no less)
-- Habits must be concrete: "Solve 2 DSA problems" not "Practice coding"
-- frequency options: "daily", "weekdays", "weekly"
-- Milestones build sequentially — later ones depend on earlier completions
-- dependencies = array of order_index values this milestone depends on (empty for first)
-- Spread target_dates evenly across the timeline; use null only if no target_date provided
-- All content must be specific to THIS goal — no generic advice
-- Return nothing except the JSON object`;
+- Milestone count by timeline: 3 months → 2-3, 6 months → 3-4, 1 year → 4-6, 3+ years → 5-8
+- Each milestone has 2-4 habits
+- Habits are concrete: "Solve 2 DSA problems", not "Practice coding"
+- Milestones build in order; dependencies lists the order_index values a milestone needs (empty for the first)
+- Spread target dates evenly across the timeline; use null only when there is no target date
+- Everything must be specific to this goal, no generic advice`;
 
-  let raw: string;
+  let plan: z.infer<typeof PlanSchema>;
   try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-        signal: AbortSignal.timeout(30000),
-      }
-    );
-    if (!res.ok) {
-      const err = await res.text().catch(() => "");
-      return NextResponse.json({ error: `Gemini API error: ${res.status} ${err.slice(0, 200)}` }, { status: 502 });
-    }
-    const data = await res.json();
-    raw = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+    plan = await generateObject(prompt, PlanSchema, { effort: "medium" });
   } catch (e) {
-    return NextResponse.json({ error: `Failed to reach Gemini: ${(e as Error).message}` }, { status: 502 });
-  }
-
-  let plan: GeminiPlan;
-  try {
-    // Strip markdown fences if Gemini wraps the JSON
-    const cleaned = raw.replace(/^```json\s*/i, "").replace(/\s*```$/i, "").trim();
-    plan = JSON.parse(cleaned);
-    if (!Array.isArray(plan.milestones)) throw new Error("milestones missing");
-  } catch {
-    return NextResponse.json({ error: "AI returned invalid JSON. Try again." }, { status: 502 });
+    const err = e instanceof AiError ? e : new AiError("Planning failed. Try again.");
+    return NextResponse.json({ error: err.message }, { status: err.status });
   }
 
   // Normalise and validate the plan

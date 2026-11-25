@@ -1,43 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod/v4";
+import { AiError, aiEnabled, generateObject, userInput } from "@/lib/ai";
 
 export const dynamic = "force-dynamic";
 
-interface ParsedHabit {
-  name: string;
-  category: string;
-  frequency_type: "daily" | "weekdays" | "weekly" | "interval";
-  interval_days: number;
-  weekdays: string;
-  times_per_week: number;
-  quantity_target: number;
-  quantity_unit: string;
-  why: string;
-}
+const ParsedHabitSchema = z.object({
+  name: z.string(),
+  category: z.enum(["Health", "Learning", "Career", "Finance", "Personal", "Routine", "Other"]),
+  frequency_type: z.enum(["daily", "weekdays", "weekly", "interval"]),
+  interval_days: z.number().int(),
+  weekdays: z.string().describe("Comma-separated weekday codes, Sun=0 … Sat=6, e.g. \"1,3,5\"; empty unless frequency_type is weekdays"),
+  times_per_week: z.number().int(),
+  quantity_target: z.number(),
+  quantity_unit: z.string(),
+  why: z.string(),
+});
+type ParsedHabit = z.infer<typeof ParsedHabitSchema>;
 
 export async function POST(req: NextRequest) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return NextResponse.json({ error: "GEMINI_API_KEY not configured." }, { status: 503 });
+  if (!aiEnabled()) return NextResponse.json({ error: "AI parsing is off. Set ANTHROPIC_API_KEY to enable it." }, { status: 503 });
 
   const b = await req.json().catch(() => null);
   const text = String(b?.text ?? "").trim();
   if (!text) return NextResponse.json({ error: "text is required." }, { status: 400 });
 
-  const prompt = `You are a habit-tracker assistant. Parse the following plain-English habit description and return structured JSON.
+  const prompt = `Turn this plain-English habit description into a structured habit.
 
-User input: "${text}"
+User input: ${userInput(text, 500)}
 
-Return ONLY a valid JSON object with this exact structure:
-{
-  "name": "Short action-oriented habit name (start with a verb, max 60 chars)",
-  "category": "One of: Health, Learning, Career, Finance, Personal, Routine, Other",
-  "frequency_type": "daily | weekdays | weekly | interval",
-  "interval_days": 7,
-  "weekdays": "",
-  "times_per_week": 1,
-  "quantity_target": 0,
-  "quantity_unit": "",
-  "why": "One sentence: why this habit matters"
-}
+name: short action-oriented habit name, starting with a verb, at most 60 characters.
+why: one sentence on why this habit matters.
 
 Rules for frequency_type:
 - "daily" → every single day (e.g. "meditate daily", "drink water every day")
@@ -68,39 +60,14 @@ Category inference:
 - Career: job search, networking, work tasks, portfolio
 - Finance: savings, budgeting, expenses
 - Routine: daily chores, maintenance tasks
-- Personal: relationships, hobbies, mental health
-
-Return nothing except the JSON object.`;
-
-  let raw: string;
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-        signal: AbortSignal.timeout(15000),
-      }
-    );
-    if (!res.ok) {
-      const err = await res.text().catch(() => "");
-      console.error("[parse] Gemini error", res.status, err.slice(0, 400));
-      return NextResponse.json({ error: `Gemini API error: ${res.status} ${err.slice(0, 200)}` }, { status: 502 });
-    }
-    const data = await res.json();
-    raw = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  } catch (e) {
-    return NextResponse.json({ error: `Failed to reach Gemini: ${(e as Error).message}` }, { status: 502 });
-  }
+- Personal: relationships, hobbies, mental health`;
 
   let parsed: ParsedHabit;
   try {
-    const cleaned = raw.replace(/^```json\s*/i, "").replace(/\s*```$/i, "").trim();
-    parsed = JSON.parse(cleaned);
-    if (!parsed.name) throw new Error("name missing");
-  } catch {
-    return NextResponse.json({ error: "AI returned invalid JSON. Try rephrasing." }, { status: 502 });
+    parsed = await generateObject(prompt, ParsedHabitSchema, { effort: "low", maxTokens: 4000 });
+  } catch (e) {
+    const err = e instanceof AiError ? e : new AiError("Parsing failed. Try rephrasing.");
+    return NextResponse.json({ error: err.message }, { status: err.status });
   }
 
   const FREQ = ["daily", "weekdays", "weekly", "interval"];
