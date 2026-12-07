@@ -4,7 +4,13 @@ import { NextRequest, NextResponse } from "next/server";
  * If APP_PASSWORD is set, gate all pages and the internal API behind a
  * login cookie. Public surfaces stay open: /login, /share/*, /api/v1/*
  * (Bearer-key gated in the routes), /api/login, and static assets.
+ *
+ * Cron endpoints are let through only when CRON_SECRET is set, because the
+ * routes then check it themselves. Without this, a password-locked app would
+ * answer Vercel Cron and cron-job.org with 401 and never send anything.
  */
+
+const CRON_PATHS = ["/api/push/notify", "/api/push/remind", "/api/email/weekly"];
 
 async function sha256Hex(s: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -25,7 +31,8 @@ export async function middleware(req: NextRequest) {
     pathname === "/favicon.ico" ||
     pathname === "/manifest.json" ||
     pathname === "/sw.js" ||
-    pathname.startsWith("/icon");
+    pathname.startsWith("/icon") ||
+    (Boolean(process.env.CRON_SECRET) && CRON_PATHS.includes(pathname));
   if (open) return NextResponse.next();
 
   const cookie = req.cookies.get("hl_auth")?.value;
