@@ -1,6 +1,6 @@
 # Habit Ledger — Feature List
 
-A self-hosted habit tracker built with Next.js 15, React 19, and SQLite (local or Turso).
+A self-hosted, single-user habit tracker built with Next.js 15, React 19 and MongoDB.
 
 ---
 
@@ -53,7 +53,7 @@ Full habit management at `/tracker`.
 A text bar above the grid: type a plain-English description and the app creates the habit automatically.
 
 - Examples: `"cut nails twice a month"` → interval 15d · `"run 5km every weekday"` → weekdays Mon–Fri · `"read 30 pages daily"` → daily, qty 30 pages
-- Powered by Gemini 2.0 Flash (`POST /api/habits/parse`)
+- Powered by Claude (`POST /api/habits/parse`), returned as structured output
 - Shows a preview card with editable name, category badge, and frequency before saving
 - Handles all 4 frequency types + quantity extraction
 
@@ -78,7 +78,7 @@ Strategic goal management at `/goals` and `/goals/create`.
 ### AI Goal Planner (`/goals/create`)
 Multi-step wizard:
 1. Fill in goal name, description, timeframe
-2. Click "Generate plan with AI" — Gemini creates a structured milestone breakdown with explanations and duration estimates
+2. Click "Generate plan with AI" — Claude creates a structured milestone breakdown with explanations and duration estimates
 3. Review and edit the generated milestones
 4. Save — milestones created sequentially (need IDs), then all milestone habits created in parallel
 
@@ -113,7 +113,7 @@ Finance tracking at `/expenses`.
 - **Manual entry** — add expense or credit with date, name, amount, category, note
 - **Monthly view** — navigate months, see totals, category breakdown
 - **Budget management** — set monthly budget per category, see spent vs. budget with progress bars and overspend warnings
-- **PDF bank statement import** — upload a PDF statement; Gemini extracts transactions; review list with checkboxes before confirming import
+- **PDF bank statement import** — upload a PDF statement; transactions are parsed in the app (no AI, nothing leaves the server); review list with checkboxes before confirming import
 - **Categories** — Food, Transport, Entertainment, Shopping, Health, Utilities, Education, Travel, Other (colour-coded)
 
 ---
@@ -150,7 +150,7 @@ Daily reminder via browser push (Web Push API / VAPID).
 - Notification content: count of pending habits for today, names of first 3 pending habits
 - If all habits are done: "All done today 🎉" message
 - Clicking the notification opens the app
-- Cron job in `vercel.json` fires the notify endpoint at 6 AM daily
+- Cron job in `vercel.json` fires the notify endpoint daily at 00:00 UTC (05:30 IST)
 - Stale subscriptions (410/404) are automatically cleaned up from the database
 
 ---
@@ -228,7 +228,8 @@ Computed in `src/lib/core.ts` — no DB writes, pure calculation from entries.
 
 - **Current streak** — consecutive days (or weeks for weekly habits) with at least one done entry
 - **Best streak** — historical max streak per habit
-- **Freeze tokens** — automatically earned when you complete ≥ 70% of that week's habits; protect streak through a missed day (up to 2 active at once)
+- **Freeze tokens** — one earned for every 7 scheduled days done in a row; a missed day spends one instead of resetting the streak (up to 3 banked)
+- **Skipped days** — pause the streak instead of breaking it, and shrink that month's target
 - **Streak unit** — daily habits count in days; weekly habits count in weeks
 - **Badges**: 7-day, 30-day, 100-day streaks; Perfect Week; Century Club; etc.
 
@@ -240,9 +241,9 @@ Computed in `src/lib/core.ts` — no DB writes, pure calculation from entries.
 |---|---|
 | Framework | Next.js 15 (App Router) |
 | UI | React 19, TypeScript strict mode |
-| Database | SQLite via `@libsql/client` (local file or Turso cloud) |
-| AI | Google Gemini 2.0 Flash (habit parsing + goal planning) |
-| AI Coach | Anthropic Claude (optional, requires API key) |
+| Database | MongoDB (`mongodb` driver; Atlas free tier works) |
+| AI | Claude via `@anthropic-ai/sdk`: coach, goal planner, habit parsing (optional) |
+| Tests | Vitest (`npm test`), GitHub Actions CI |
 | Push | Web Push API + VAPID (`web-push` npm package) |
 | Hosting | Vercel (with cron jobs for push notifications) |
 | Auth | Cookie-based session, middleware-protected routes |

@@ -8,9 +8,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 npm run dev      # Start dev server (localhost:3000)
 npm run build    # Production build
 npm run start    # Run production server
+npm test          # Vitest: src/**/*.test.ts
+npm run typecheck # tsc --noEmit
 ```
-
-No lint or test scripts are configured.
 
 ## Architecture
 
@@ -24,6 +24,7 @@ No lint or test scripts are configured.
 - `src/lib/core.ts` — All pure logic: types, date helpers, scheduling, streak computation, stats, badges, correlations. **No DB imports — safe on both client and server.**
 - `src/lib/db.ts` — MongoDB layer: connection singleton, all CRUD, seed, backup, API key management, event logging.
 - `src/lib/auth.ts` — Password auth (SHA-256 cookie `hl_auth`).
+- `src/lib/ai.ts` — Single Claude helper (`generateText`, `generateObject` with Zod structured outputs). All AI routes go through it.
 - `src/lib/client.ts` — Fetch wrappers (`jget`, `jsend`) and `makeStaleGuard()`.
 - `src/components/AppDataProvider.tsx` — React context that fetches habits/goals/milestones once and caches them for child pages.
 - `src/middleware.ts` — Protects all app + internal API routes. Public: `/login`, `/share/*`, `/api/v1/*`, `/api/login`.
@@ -60,17 +61,18 @@ Computed in real-time from entries (never stored). Users earn one freeze token p
 |---|---|
 | `MONGODB_URI` | MongoDB Atlas connection string (**required**) |
 | `APP_PASSWORD` | Locks UI + internal API with a password (optional) |
-| `GEMINI_API_KEY` | Google Gemini 2.0 Flash — habit NL parsing, goal planning (optional) |
-| `ANTHROPIC_API_KEY` | Claude — Insights AI coach endpoint (optional) |
+| `ANTHROPIC_API_KEY` | Claude: AI coach, goal planner, habit NL parsing (optional) |
+| `ANTHROPIC_MODEL` | Override the model (default `claude-opus-5-5`) |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Web Push public key, exposed to browser (optional) |
 | `VAPID_PUBLIC_KEY` | Web Push public key, server-side (optional) |
 | `VAPID_PRIVATE_KEY` | Web Push private key (optional) |
 | `VAPID_EMAIL` | Contact email for Web Push (optional) |
-| `CRON_SECRET` | Vercel cron auth token for `/api/push/notify` (optional) |
+| `CRON_SECRET` | Bearer secret for the cron routes; when set, the middleware lets them past the password gate (optional) |
+| `RESEND_API_KEY`, `DIGEST_EMAIL` | Weekly summary email (optional) |
 
 ## External integrations
 
 - **CLI** (`cli/habit.mjs`): uses `/api/v1/*` with `HABIT_URL` + `HABIT_KEY` env vars.
 - **Telegram bot** (`scripts/telegram-bot.mjs`): long-polling, uses `TELEGRAM_TOKEN` + `HABIT_URL` + `HABIT_KEY`.
-- **Vercel cron** (`vercel.json`): hits `/api/push/notify` at 06:00 UTC daily.
+- **Vercel cron** (`vercel.json`): hits `/api/push/notify` daily at 00:00 UTC and `/api/email/weekly` on Sundays at 02:30 UTC.
 - **Auto-verification**: fetches LeetCode (GraphQL) and GitHub (public events) on-demand to back-fill entries with `source: "leetcode"` or `source: "github"`.
